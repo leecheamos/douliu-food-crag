@@ -41,7 +41,8 @@ Write-Step "等待 Cloudflare 通道網址"
 $url = $null
 for ($i = 0; $i -lt 45 -and -not $url; $i++) {
     $logs = (docker compose logs --since $since tunnel 2>&1) -join "`n"
-    $found = [regex]::Matches($logs, 'https://[a-z0-9-]+\.trycloudflare\.com')
+    # 排除 api.trycloudflare.com：申請失敗時錯誤訊息會出現它，cloudflared 會自動重試
+    $found = [regex]::Matches($logs, 'https://(?!api\.)[a-z0-9-]+\.trycloudflare\.com')
     if ($found.Count -gt 0) { $url = $found[$found.Count - 1].Value } else { Start-Sleep -Seconds 2 }
 }
 if (-not $url) { Stop-Demo "90 秒內沒有拿到網址。請執行 docker compose logs tunnel，把輸出貼給 Claude。" }
@@ -50,10 +51,16 @@ Write-Host "  通道網址：$url"
 # 4. 確認網址真的連得到程式（新網址的 DNS 可能要幾秒才生效）
 Write-Step "確認網址連得到推薦程式"
 $health = $null
-for ($i = 0; $i -lt 30 -and -not $health; $i++) {
-    try { $health = Invoke-RestMethod -Uri "$url/health" -TimeoutSec 10 } catch { Start-Sleep -Seconds 2 }
+for ($i = 0; $i -lt 60 -and -not $health; $i++) {
+    try { $health = Invoke-RestMethod -Uri "$url/health" -TimeoutSec 10 }
+    catch {
+        # Windows 會暫存「查不到網址」的結果，不清掉的話之後每次重試都失敗
+        try { Clear-DnsClientCache } catch {}
+        if ($i % 5 -eq 4) { Write-Host "  還在等新網址生效…" }
+        Start-Sleep -Seconds 3
+    }
 }
-if (-not $health) { Stop-Demo "網址連不到程式。請執行 docker compose logs，把輸出貼給 Claude。" }
+if (-not $health) { Stop-Demo "3 分鐘內網址連不到程式。請再執行一次本腳本；還是不行，執行 docker compose logs，把輸出貼給 Claude。" }
 if (-not $health.line_configured) { Stop-Demo "程式沒有讀到 LINE 金鑰，請檢查 .env。" }
 Write-Host "  健康檢查 OK（embedding：$($health.embedding)）"
 
